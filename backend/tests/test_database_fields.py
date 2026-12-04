@@ -63,6 +63,7 @@ def test_custom_field_history_survives_definition_deletion(database):
         )
         db.add(candidate)
         db.flush()
+        candidate_id = candidate.id
         rows = [
             FieldResult(document_id=document.id, field_key=key, value="ABC123"),
             ResolvedField(run_id=run.id, document_id=document.id, field_key=key,
@@ -83,4 +84,4 @@ def test_custom_field_history_survives_definition_deletion(database):
             row = db.scalar(select(model).where(model.field_key == key))
             assert row is not None
         assert db.scalar(select(FieldResult)).value == "ABC123"
-        assert db.scalar(select(ResolvedField)).selected_candidate_id == candidate.id
+        assert db.scalar(select(ResolvedField)).selected_candidate_id == candidate_id

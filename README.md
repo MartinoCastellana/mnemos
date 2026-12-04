@@ -75,6 +75,8 @@ I campi si configurano dal pulsante **Impostazioni** (ingranaggio): puoi aggiung
 
 La configurazione viene conservata nel database e non viene sovrascritta al riavvio. Premi **Salva modifiche** per applicarla alle elaborazioni successive; i risultati già salvati restano disponibili. Se cambi i campi e rilanci una lavorazione interrotta, i checkpoint precedenti vengono invalidati per estrarre anche i nuovi campi.
 
+Nel database ogni definizione è una riga di `field_definitions`: aggiungere un campo non richiede nuove colonne o migrazioni. Risultati, candidati, cluster, conflitti e richieste di recupero usano una chiave testuale libera, senza enum o vincoli verso un elenco di nomi predefiniti. Rimuovere una definizione conserva lo storico delle estrazioni. Restano i vincoli di integrità: chiavi uniche nella configurazione, un risultato per campo e documento, e riferimenti a documenti, run e candidati. Le chiavi tecniche possono contenere fino a 80 caratteri; i nomi visibili fino a 160.
+
 ## Modelli e runtime
 
 | Fase | Modello e quantizzazione | Runtime locale | Uso nella pipeline |
