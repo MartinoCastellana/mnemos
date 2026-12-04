@@ -1,6 +1,5 @@
 from datetime import UTC, datetime
 from pathlib import Path
-import re
 import shutil
 from threading import Lock
 
@@ -64,9 +63,15 @@ model_pipeline_lock = Lock()
 
 def _process_document_serially(db: Session, document_id: str, mode: str):
     with model_pipeline_lock:
-        AgentOrchestrator().process(
-            db, document_id, mode, should_cancel=lambda: _cancel_requested(document_id)
-        )
+        orchestrator = AgentOrchestrator()
+        if mode == "OCR_ONLY":
+            orchestrator.extract_all(
+                db, document_id, should_cancel=lambda: _cancel_requested(document_id)
+            )
+        else:
+            orchestrator.process(
+                db, document_id, mode, should_cancel=lambda: _cancel_requested(document_id)
+            )
 
 
 def _cancel_requested(document_id: str) -> bool:
@@ -634,7 +639,11 @@ def document_processing_status(document_id: str, db: Session = Depends(get_db)):
         .order_by(ProcessingRun.started_at.desc())
     )
     completed_pages = 0
-    if run:
+    if document.pipeline_mode == "OCR_ONLY":
+        completed_pages = db.scalar(
+            select(func.count(Page.id)).where(Page.document_id == document_id)
+        ) or 0
+    elif run:
         completed_pages = db.scalar(
             select(func.count(PageMicroMemory.id)).where(PageMicroMemory.run_id == run.id)
         ) or 0
@@ -818,7 +827,6 @@ def optimized_document_file(document_id: str, db: Session = Depends(get_db)):
 def list_fields(db: Session = Depends(get_db)):
     return list(db.scalars(
         select(FieldDefinition)
-        .where(FieldDefinition.key != "sintesi")
         .order_by(FieldDefinition.id)
     ))
 
@@ -832,27 +840,6 @@ def save_field_configuration(
     keys = [field.key for field in payload]
     if len(keys) != len(set(keys)):
         raise HTTPException(status_code=422, detail="Le chiavi dei campi devono essere uniche")
-    for field in payload:
-        patterns = [
-            (field.strategy.get("pattern"), True),
-            (field.validator.get("value_pattern"), False),
-        ]
-        for pattern, extraction_pattern in patterns:
-            if not pattern:
-                continue
-            try:
-                compiled = re.compile(str(pattern), re.IGNORECASE)
-            except re.error as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Pattern non valido per {field.label}: {exc}",
-                ) from exc
-            if extraction_pattern and "value" not in compiled.groupindex:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Il pattern di estrazione per {field.label} deve includere (?P<value>...).",
-                )
-
     existing = {
         field.key: field
         for field in db.scalars(select(FieldDefinition)).all()

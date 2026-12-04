@@ -15,6 +15,15 @@ from minicpmvocr import DEFAULT_PROMPT_MAP, create_backend, create_layout_detect
 from app.core.config import Settings, get_settings
 from app.services.memory import OCRBlock, PageMemory
 
+GERMAN_HANDWRITING_PROMPT = (
+    "Text Recognition: VERBATIM TRANSCRIPTION ONLY. Read all visible handwriting in the original German. "
+    "This is a historical manuscript from around 1840 and may use Kurrent script. "
+    "Write the German words exactly as they appear, preserving spelling, capitalization, punctuation, "
+    "and line breaks. Include headings, marginal notes, corrections, and printed text in reading order. "
+    "Do not translate into Italian or English. Do not summarize, modernize, explain, or invent words. "
+    "Mark unreadable text as [unleserlich]. Output only the German transcription."
+)
+
 
 class RenderingService:
     def render(self, page: fitz.Page, output: Path, dpi: int = 120) -> str:
@@ -233,57 +242,77 @@ class MiniCPMOCRService:
             f"last status: {last_error or 'timeout'}"
         )
 
-    def extract(self, page: fitz.Page) -> tuple[str, list[OCRBlock]]:
+    def extract(
+        self,
+        page: fitz.Page,
+        prompt: str | None = None,
+        whole_page: bool = False,
+    ) -> tuple[str, list[OCRBlock]]:
         started = time.perf_counter()
         pixmap = page.get_pixmap(dpi=self.settings.minicpm_render_dpi, alpha=False)
         image = Image.open(BytesIO(pixmap.tobytes("png"))).convert("RGB")
         try:
             self.client.check_ready(self.client.server_url)
-            detections = self.layout.detect([image])[0]
-            crops = self.layout.crop(image, detections)
+            if whole_page:
+                detections, crops = [], []
+            else:
+                detections = self.layout.detect([image])[0]
+                crops = self.layout.crop(image, detections)
             page_width, page_height = image.size
             blocks = []
             output_tokens = 0
-            for block in crops:
-                crop = block.get("image")
-                if crop is None:
-                    continue
-                crop_image = Image.fromarray(np.asarray(crop)).convert("RGB")
-                try:
-                    prompt = (
-                        "Table Recognition:"
-                        if block.get("label") == "table"
-                        else DEFAULT_PROMPT_MAP["default"]["prompt"]
-                    )
-                    result = self.client.recognize(
-                        crop_image,
-                        prompt=prompt,
-                        max_new_tokens=self.settings.minicpm_max_tokens,
-                        slice_nums=9,
-                    )
-                finally:
-                    crop_image.close()
+            if whole_page:
+                result = self.client.recognize(
+                    image,
+                    prompt=prompt or DEFAULT_PROMPT_MAP["default"]["prompt"],
+                    max_new_tokens=self.settings.minicpm_max_tokens,
+                    slice_nums=9,
+                )
                 text = str(result.get("text", "")).strip()
                 output_tokens += int(result.get("output_token_count", 0) or 0)
-                if not text:
-                    continue
-                x1, y1, x2, y2 = (float(value) for value in block["bbox"])
-                blocks.append(
-                    OCRBlock(
-                        text=text,
-                        bbox=[
-                            max(0.0, x1 / page_width),
-                            max(0.0, y1 / page_height),
-                            min(1.0, x2 / page_width),
-                            min(1.0, y2 / page_height),
-                        ],
-                        confidence=0.9,
+                if text:
+                    blocks.append(OCRBlock(text=text, bbox=[0.0, 0.0, 1.0, 1.0], confidence=0.0))
+            else:
+                for block in crops:
+                    crop = block.get("image")
+                    if crop is None:
+                        continue
+                    crop_image = Image.fromarray(np.asarray(crop)).convert("RGB")
+                    try:
+                        block_prompt = (
+                            "Table Recognition:"
+                            if block.get("label") == "table"
+                            else prompt or DEFAULT_PROMPT_MAP["default"]["prompt"]
+                        )
+                        result = self.client.recognize(
+                            crop_image,
+                            prompt=block_prompt,
+                            max_new_tokens=self.settings.minicpm_max_tokens,
+                            slice_nums=9,
+                        )
+                    finally:
+                        crop_image.close()
+                    text = str(result.get("text", "")).strip()
+                    output_tokens += int(result.get("output_token_count", 0) or 0)
+                    if not text:
+                        continue
+                    x1, y1, x2, y2 = (float(value) for value in block["bbox"])
+                    blocks.append(
+                        OCRBlock(
+                            text=text,
+                            bbox=[
+                                max(0.0, x1 / page_width),
+                                max(0.0, y1 / page_height),
+                                min(1.0, x2 / page_width),
+                                min(1.0, y2 / page_height),
+                            ],
+                            confidence=0.9,
+                        )
                     )
-                )
             if not blocks:
                 result = self.client.recognize(
                     image,
-                    prompt=DEFAULT_PROMPT_MAP["default"]["prompt"],
+                    prompt=prompt or DEFAULT_PROMPT_MAP["default"]["prompt"],
                     max_new_tokens=self.settings.minicpm_max_tokens,
                     slice_nums=9,
                 )
@@ -305,6 +334,8 @@ class MiniCPMOCRService:
             "output_tokens": output_tokens,
             "line_count": len(blocks),
             "layout_regions": len(detections),
+            "whole_page": whole_page,
+            "prompt_profile": "german_handwriting" if prompt else "default",
             "text_quality": self.text_quality,
         }
         return text, blocks
@@ -353,11 +384,17 @@ def pdf_page_count(pdf_path: str) -> int:
         return len(pdf)
 
 
-def load_pdf_page(pdf_path: str, render_dir: Path, page_number: int) -> PageMemory:
+def load_pdf_page(
+    pdf_path: str,
+    render_dir: Path,
+    page_number: int,
+    ocr_prompt: str | None = None,
+    whole_page: bool = False,
+) -> PageMemory:
     renderer, ocr, vision = RenderingService(), MiniCPMOCRService(), VisionService()
     with fitz.open(pdf_path) as pdf:
         page = pdf[page_number - 1]
-        text, blocks = ocr.extract(page)
+        text, blocks = ocr.extract(page, prompt=ocr_prompt, whole_page=whole_page)
         render_path = renderer.render(page, render_dir / f"page-{page_number}.png")
         return PageMemory(
             number=page_number,
@@ -368,6 +405,7 @@ def load_pdf_page(pdf_path: str, render_dir: Path, page_number: int) -> PageMemo
                 "text_source": "minicpm_ocr",
                 "text_quality": ocr.text_quality,
                 "ocr_metrics": ocr.last_metrics,
+                "ocr_profile": "german_handwriting" if ocr_prompt else "default",
             },
             render_path=render_path,
         )

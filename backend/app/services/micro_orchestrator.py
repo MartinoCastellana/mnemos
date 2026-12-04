@@ -32,7 +32,12 @@ from app.services.deterministic_memory import DeterministicMicroMemoryEngine
 from app.services.extraction import EvidenceConsensusEngine, LocalizationEngine, ModelGateway
 from app.services.memory import OCRBlock, PageMemory
 from app.services.model_supervisor import ModelSupervisor
-from app.services.ocr import MiniCPMOCRService, load_pdf_page, optimize_pdf
+from app.services.ocr import (
+    GERMAN_HANDWRITING_PROMPT,
+    MiniCPMOCRService,
+    load_pdf_page,
+    optimize_pdf,
+)
 
 
 def clamp(value, default: float = 0.0) -> float:
@@ -64,6 +69,93 @@ class AgentOrchestrator:
                 detail=detail or {},
             )
         )
+
+    def extract_all(
+        self,
+        db: Session,
+        document_id: str,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> None:
+        """OCR every page and save its text without running field extraction."""
+        document = db.get(Document, document_id)
+        if not document:
+            raise ValueError("Documento non trovato")
+        active_model = False
+        try:
+            optimized_path, total_pages, optimization = optimize_pdf(document.storage_path)
+            document.status, document.pipeline_mode, document.error = "PROCESSING", "OCR_ONLY", None
+            document.page_count = total_pages
+            self._audit(db, document.id, "OPTIMIZATION", "PDF pronto per estrazione completa", optimization)
+            self._audit(
+                db,
+                document.id,
+                "PIPELINE",
+                "Avviata estrazione OCR completa senza ricerca dei campi",
+                {
+                    "pages": total_pages,
+                    "field_extraction": False,
+                    "translation": False,
+                    "ocr_profile": "german_handwriting",
+                    "layout": "whole_page",
+                },
+            )
+            db.commit()
+            if should_cancel and should_cancel():
+                raise ProcessingInterrupted
+            ownership = self.model_supervisor.acquire("minicpm")
+            active_model = True
+            self._audit(db, document.id, "MODEL_HEALTH", "MiniCPM acquisito per OCR completa", ownership)
+            db.commit()
+            for page_number in range(1, total_pages + 1):
+                if should_cancel and should_cancel():
+                    raise ProcessingInterrupted
+                page = self._load_page(
+                    db,
+                    document,
+                    page_number,
+                    optimized_path,
+                    ocr_prompt=GERMAN_HANDWRITING_PROMPT,
+                    whole_page=True,
+                )
+                self._audit(
+                    db,
+                    document.id,
+                    "OCR",
+                    f"Testo estratto dalla pagina {page_number}",
+                    {"page": page_number, "characters": len(page.text)},
+                )
+                db.commit()
+            released = self.model_supervisor.release("minicpm")
+            active_model = False
+            self._audit(db, document.id, "MODEL_SWITCH", "MiniCPM scaricato dopo l'OCR completa", released)
+            document.status, document.error = "COMPLETED", None
+            self._audit(
+                db,
+                document.id,
+                "GLOBAL_PASS",
+                "Estrazione completa terminata senza selezione dei campi",
+                {"pages": total_pages, "field_extraction": False},
+            )
+            db.commit()
+        except ProcessingInterrupted:
+            db.rollback()
+            document = db.get(Document, document_id)
+            document.status, document.error = "CANCELLED", None
+            self._audit(db, document.id, "INTERRUPT", "Estrazione OCR interrotta al checkpoint", {"status": "CANCELLED"})
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            document = db.get(Document, document_id)
+            document.status, document.error = "FAILED", str(exc)
+            self._audit(db, document.id, "PIPELINE", "Estrazione OCR completa non riuscita", {"error": str(exc)})
+            db.commit()
+            raise
+        finally:
+            if active_model:
+                try:
+                    self.model_supervisor.release("minicpm")
+                except Exception:
+                    logger.exception("Failed to unload MiniCPM after OCR-only extraction")
 
     @staticmethod
     def _valid(
@@ -183,12 +275,12 @@ class AgentOrchestrator:
         if field_key == "esito_valutazione":
             lowered = f"{context} {value}".casefold()
             negative = re.search(
-                r"\b(?:diniego|nega(?:to|ta|re)?|respint\w*|rigett\w*|sfavorevol\w*|contrari\w*|negativ\w*|non\s+(?:è\s+)?(?:favorevol\w*|positiv\w*|assent\w*|autorizzat\w*|accolt\w*)|impossibile\s+(?:assentire|autorizzare|accogliere))\b",
+                r"\b(?:diniego|nega(?:to|ta|re)?|respint\w*|rigett\w*|sfavorevol\w*|contrari\w*|negativ\w*|inammissibil\w*|non(?:\s+\w+){0,3}\s+(?:favorevol\w*|positiv\w*|assent\w*|autorizz\w*|accolt\w*|accoglibil\w*|concess\w*|rilasci\w*|approvat\w*)|impossibile\s+(?:assentire|autorizzare|accogliere))\b",
                 lowered,
             )
             if negative:
                 return "NEGATIVO"
-            if any(token in lowered for token in ("approv", "favorevol", "positiv", "accolt", "assent", "autorizz")):
+            if any(token in lowered for token in ("approv", "favorevol", "positiv", "accolt", "assent", "autorizz", "concess", "rilasci")):
                 return "POSITIVO"
         return value
 
@@ -237,41 +329,16 @@ class AgentOrchestrator:
         """Prefer an explicit operative decision over a generic opinion adjective."""
         text = (candidate.evidence_text or "").casefold()
         if re.search(
-            r"\b(?:diniego|nega\w*|respint\w*|rigett\w*|non\s+\w{0,15}\s*(?:conced\w*|autorizz\w*|assent\w*|accolt\w*|rilasci\w*)|non\s+(?:favorevol\w*|positiv\w*)|parere\s+contrari\w*|esito\s+negativ\w*)",
+            r"\b(?:diniego|nega\w*|respint\w*|rigett\w*|inammissibil\w*|non(?:\s+\w+){0,3}\s+(?:conced\w*|autorizz\w*|assent\w*|accolt\w*|accoglibil\w*|rilasci\w*|approv\w*)|non\s+(?:favorevol\w*|positiv\w*)|parere\s+contrari\w*|esito\s+negativ\w*)",
             text,
         ):
             return 4
         if re.search(
-            r"\b(?:permess\w*\s+(?:concess\w*|negat\w*|respint\w*)|istanza\s+(?:accolt\w*|respint\w*|rigett\w*)|esito\s+(?:positiv\w*|negativ\w*)|(?:è\s+)?(?:concess\w*|autorizzat\w*|approvat\w*|accolt\w*)|parere\s+favorevol\w*)",
+            r"\b(?:permess\w*\s+(?:concess\w*|negat\w*|respint\w*)|istanza\s+(?:accolt\w*|respint\w*|rigett\w*)|esito\s+(?:positiv\w*|negativ\w*)|(?:è\s+)?(?:concess\w*|autorizz\w*|approvat\w*|accolt\w*)|parere\s+favorevol\w*)",
             text,
         ):
             return 3 if candidate.raw_value == "NEGATIVO" else 2
         return 0
-
-    def _summary(
-        self,
-        winners: dict[str, EntityCandidate | None],
-        field_definitions: dict[str, FieldDefinition] | None = None,
-        resolved_values: dict[str, str | None] | None = None,
-    ) -> str:
-        parts = []
-        field_definitions = field_definitions or {}
-        fields = self.gateway.profiles.rules.get("fields", {})
-        summary = fields.get("sintesi", {})
-        summary_fields = summary.get(
-            "summary_fields", [key for key in fields if key != "sintesi"]
-        )
-        for key in summary_fields:
-            item = winners.get(key)
-            if item or (resolved_values and resolved_values.get(key)):
-                label = (
-                    field_definitions[key].label
-                    if key in field_definitions
-                    else fields.get(key, {}).get("label", key)
-                )
-                parts.append(f"{label}: {(resolved_values or {}).get(key) or item.raw_value}")
-        max_length = int(summary.get("max_length", 100))
-        return "; ".join(parts)[:max_length] or "NON_RILEVATO"
 
     @staticmethod
     def _same_occurrence(left: EntityCandidate, right: EntityCandidate) -> bool:
@@ -422,14 +489,20 @@ class AgentOrchestrator:
         return run
 
     def _load_page(
-        self, db: Session, document: Document, page_number: int, pdf_path: str
+        self,
+        db: Session,
+        document: Document,
+        page_number: int,
+        pdf_path: str,
+        ocr_prompt: str | None = None,
+        whole_page: bool = False,
     ) -> PageMemory:
         pdf_stat = Path(pdf_path).stat()
         pdf_revision = f"{pdf_stat.st_size}:{pdf_stat.st_mtime_ns}"
         stored = db.scalar(
             select(Page).where(Page.document_id == document.id, Page.page_number == page_number)
         )
-        if stored:
+        if stored and not ocr_prompt and not whole_page:
             if (
                 stored.vision_features.get("text_source") == "minicpm_ocr"
                 and stored.vision_features.get("working_pdf") == Path(pdf_path).name
@@ -447,7 +520,13 @@ class AgentOrchestrator:
                     render_path=stored.render_path,
                 )
         render_dir = Path(pdf_path).parent / "pages"
-        page = load_pdf_page(pdf_path, render_dir, page_number)
+        page = load_pdf_page(
+            pdf_path,
+            render_dir,
+            page_number,
+            ocr_prompt=ocr_prompt,
+            whole_page=whole_page,
+        )
         page.vision_features["working_pdf"] = Path(pdf_path).name
         page.vision_features["working_pdf_revision"] = pdf_revision
         page_values = {
@@ -531,7 +610,6 @@ class AgentOrchestrator:
                 .order_by(FieldDefinition.id)
             )
         )
-        fields = [field for field in fields if field.key != "sintesi"]
         fields.sort(key=lambda item: (
             item.key not in {"protocollo", "data_valutazione"},
             0 if item.key == "protocollo" else 1 if item.key == "data_valutazione" else 2,
@@ -631,15 +709,12 @@ class AgentOrchestrator:
                 evidence_text,
             ))
             value = self._normalize_value(field_key, value, outcome_context)
-            if field_key not in valid_keys or not value or field_key == "sintesi":
+            if field_key not in valid_keys or not value:
                 rejected_payloads.append(
                     {
                         "field_key": field_key,
                         "value": value,
-                        "reason": (
-                            "python_deterministic_summary_only" if field_key == "sintesi"
-                            else "unknown_field" if field_key not in valid_keys else "empty_value"
-                        ),
+                        "reason": "unknown_field" if field_key not in valid_keys else "empty_value",
                     }
                 )
                 continue
@@ -847,7 +922,6 @@ class AgentOrchestrator:
                 .order_by(FieldDefinition.id)
             )
         )
-        fields = [field for field in fields if field.key != "sintesi"]
         fields.sort(key=lambda item: (
             item.key not in {"protocollo", "data_valutazione"},
             0 if item.key == "protocollo" else 1 if item.key == "data_valutazione" else 2,
@@ -1077,7 +1151,7 @@ class AgentOrchestrator:
             )
             display_source = selected or (winners.get("odonimo") if verified_null else None)
             below_null_threshold = (
-                field.key != "sintesi" and confidence < 0.60 and not verified_null
+                confidence < 0.60 and not verified_null
             )
             if below_null_threshold:
                 selected = None
@@ -1088,22 +1162,11 @@ class AgentOrchestrator:
             for row in by_field[field.key]:
                 if not selected or row.id != selected.id:
                     row.rejection_reason = "lower semantic confidence or OCR confidence"
-            deterministic_summary = field.key == "sintesi"
             value = (
-                self._summary(winners, {item.key: item for item in fields}, resolved_values)
-                if deterministic_summary
-                else (
-                    "SNC" if derived_snc
-                    else self._normalize_value(field.key, selected.raw_value) if selected
-                    else None
-                )
+                "SNC" if derived_snc
+                else self._normalize_value(field.key, selected.raw_value) if selected
+                else None
             )
-            if deterministic_summary:
-                confidence = min(
-                    (confidences[key] for key in ("richiedente", "comune", "odonimo", "civico", "protocollo") if winners.get(key)),
-                    default=0.0,
-                )
-                confidences[field.key] = confidence
             resolved_values[field.key] = value
             selected_value_copies = (
                 exact_value_copies[" ".join(selected.raw_value.split()).casefold()]
@@ -1153,7 +1216,7 @@ class AgentOrchestrator:
                         for row in by_field[field.key]
                         if not selected or row.id != selected.id
                     ],
-                    requires_review=(selected is None and not deterministic_summary and not verified_null) or bool(selected and selected.requires_review),
+                    requires_review=(selected is None and not verified_null) or bool(selected and selected.requires_review),
                 )
             )
             db.add(
@@ -1164,11 +1227,10 @@ class AgentOrchestrator:
                     confidence=confidence,
                     page_number=display_source.page_number if display_source else None,
                     bbox=display_source.bounding_box if display_source else None,
-                    evidence=display_source.evidence_text if display_source else ("Sintesi deterministica Python" if deterministic_summary else ""),
+                    evidence=display_source.evidence_text if display_source else "",
                     reasoning=reason,
                     validated_by=(
-                        "PythonDeterministicSummary" if deterministic_summary
-                        else "QwenGlobalSelector" if global_selected_by_qwen
+                        "QwenGlobalSelector" if global_selected_by_qwen
                         else "PythonConfidenceSelector" if global_selected_by_python
                         else "PYTHON_NULL_UNSELECTED"
                     ),
@@ -1288,7 +1350,21 @@ class AgentOrchestrator:
         canonical_rules = json.dumps(
             self.gateway.profiles.rules, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
-        prompt_hash = hashlib.sha256(f"{instructions}\n{canonical_rules}".encode()).hexdigest()
+        # Changed fields must invalidate page checkpoints from a previous run.
+        configured_fields = [
+            {
+                name: getattr(field, name)
+                for name in (
+                    "key", "label", "instructions", "positive_examples", "negative_examples",
+                    "validator", "ranking_rules", "strategy", "enabled",
+                )
+            }
+            for field in db.scalars(select(FieldDefinition).order_by(FieldDefinition.id))
+        ]
+        field_rules = json.dumps(configured_fields, ensure_ascii=False, sort_keys=True)
+        prompt_hash = hashlib.sha256(
+            f"{instructions}\n{canonical_rules}\n{field_rules}".encode()
+        ).hexdigest()
         optimized_path, total_pages, optimization = optimize_pdf(document.storage_path)
         self._audit(
             db,

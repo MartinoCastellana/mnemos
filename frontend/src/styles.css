@@ -48,6 +48,25 @@ header {
   gap: 12px;
   align-items: center;
 }
+.laboratory-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #dfe5e1;
+  border-radius: 7px;
+  padding: 7px 9px;
+  background: #fff;
+  color: #53635b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.laboratory-trigger:hover,
+.laboratory-trigger.active {
+  border-color: #9cc9bb;
+  background: #eef7f3;
+  color: #176345;
+}
 .brand svg {
   color: #d6a957;
 }
@@ -968,6 +987,10 @@ main {
   overflow: hidden;
   background: #fff;
 }
+.laboratory-workspace {
+  grid-template-areas: "viewer fields";
+  grid-template-columns: minmax(400px, 1.65fr) minmax(300px, 1fr);
+}
 .fields-column,
 .center-column,
 .workspace-three > .pipeline-log {
@@ -1173,6 +1196,46 @@ main {
   color: #62716c;
   font-size: 10px;
   text-align: center;
+}
+.laboratory-heading .text-download-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #dfe7e3;
+  border-radius: 6px;
+  padding: 5px 7px;
+  background: #fff;
+  color: #53645c;
+  font-size: 10px;
+  cursor: pointer;
+}
+.laboratory-heading .text-download-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.full-text-scroll {
+  padding: 0 14px 20px;
+}
+.full-text-page {
+  padding: 12px 0 16px;
+  border-bottom: 1px solid #e8eeeb;
+}
+.full-text-page h3 {
+  margin: 0 0 8px;
+  color: #09888b;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.full-text-page pre {
+  margin: 0;
+  color: #35433d;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .fields-column .results-list {
   padding: 0;

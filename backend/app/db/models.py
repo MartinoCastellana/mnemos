@@ -68,6 +68,12 @@ class Page(Base):
 
 
 class FieldDefinition(Base):
+    """Editable field catalog: adding a field adds a row, never a schema column.
+
+    Historical tables intentionally store a free field_key without a foreign key
+    to this catalog, so removing a definition preserves extracted evidence.
+    """
+
     __tablename__ = "field_definitions"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)

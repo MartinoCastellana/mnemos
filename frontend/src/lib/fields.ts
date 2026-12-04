@@ -26,6 +26,8 @@ export const fieldLabel = (key: string, fields: DynamicField[] = []): string =>
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
 
-export const fieldOrder = (key: string, fields: DynamicField[] = []): number =>
-  order.get(key) ??
-  FIELD_DEFINITIONS.length + Math.max(0, fields.findIndex((field) => field.key === key));
+export const fieldOrder = (key: string, fields: DynamicField[] = []): number => {
+  const index = fields.findIndex((field) => field.key === key);
+  if (index >= 0) return index;
+  return fields.length + (order.get(key) ?? FIELD_DEFINITIONS.length);
+};

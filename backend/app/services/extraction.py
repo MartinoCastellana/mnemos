@@ -276,7 +276,7 @@ class ModelGateway:
                     "content": (
                         "La generazione precedente non ha rispettato il contratto JSON. "
                         "Rigenera dai dati sorgente un solo oggetto JSON valido e compatto. "
-                        "Non restituire sintesi. Mantieni massimo 2 candidati per campo. "
+                        "Restituisci solo candidati dei campi richiesti. Mantieni massimo 2 candidati per campo. "
                         "Chiudi stringhe, array e oggetto. Non aggiungere spiegazioni, "
                         "markdown o chiavi non richieste."
                     ),

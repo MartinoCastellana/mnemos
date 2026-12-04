@@ -2,7 +2,8 @@
 set -euo pipefail
 
 PROJECT_DIR=${0:A:h:h}
-MODEL_DIR=${DOC_AI_MODEL_PATH:-$PROJECT_DIR/models/Qwen3-4B-Instruct-2507-4bit}
+SHARED_MODEL_DIR=${RAG_SHARED_MODEL_PATH:-$PROJECT_DIR/../models/Qwen3-4B-Instruct-2507-4bit}
+MODEL_DIR=${DOC_AI_MODEL_PATH:-$SHARED_MODEL_DIR}
 
 if [[ -z "$MODEL_DIR" ]]; then
   echo "Imposta DOC_AI_MODEL_PATH con il percorso del modello MLX da avviare." >&2

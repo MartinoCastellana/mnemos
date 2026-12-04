@@ -51,7 +51,7 @@ export function SettingsDialog({ fields, saving, error, onClose, onSave }: Props
 
   return (
     <div className="rules-dialog-backdrop" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
+      if (!saving && event.target === event.currentTarget) onClose();
     }}>
       <section className="rules-dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="rules-dialog-heading">
@@ -59,12 +59,12 @@ export function SettingsDialog({ fields, saving, error, onClose, onSave }: Props
             <span>Configurazione permanente</span>
             <h2 id="settings-title">Campi e regole della pipeline</h2>
           </div>
-          <button type="button" className="rules-close" onClick={onClose} aria-label="Chiudi impostazioni">
+          <button type="button" className="rules-close" onClick={onClose} disabled={saving} aria-label="Chiudi impostazioni">
             <X size={18} />
           </button>
         </div>
-        <div className="rules-dialog-content settings-content">
-          <p>Le modifiche vengono salvate e usate nelle elaborazioni successive. Disattiva un campo per escluderlo dall’estrazione.</p>
+        <fieldset className="rules-dialog-content settings-content" disabled={saving} style={{ border: 0, margin: 0, minWidth: 0 }}>
+          <p>Aggiungi, modifica o rimuovi i campi da estrarre. Le modifiche restano salvate anche dopo il riavvio e valgono dalle elaborazioni successive. Disattiva un campo per escluderlo temporaneamente.</p>
           {draft.map((field) => (
             <details className={`settings-field${field.enabled ? " enabled" : " disabled"}`} key={field.id}>
               <summary>
@@ -78,19 +78,19 @@ export function SettingsDialog({ fields, saving, error, onClose, onSave }: Props
                   Estrai questo campo
                 </label>
                 <label>Nome visibile
-                  <input value={field.label} onChange={(event) => updateField(field.id, "label", event.target.value)} />
+                  <input maxLength={160} value={field.label} onChange={(event) => updateField(field.id, "label", event.target.value)} />
                 </label>
                 <label>Istruzioni e criteri di scelta
                   <textarea value={field.instructions} onChange={(event) => updateField(field.id, "instructions", event.target.value)} rows={3} placeholder="Spiega quale occorrenza scegliere e quali escludere." />
                 </label>
-                <label>Parole chiave, una per riga
-                  <textarea value={lines(field.strategy.keywords)} onChange={(event) => updateStrategy(field, "keywords", event.target.value.split("\n").map((item) => item.trim()).filter(Boolean))} rows={2} />
+                <label>Etichette da cercare nel documento, una per riga
+                  <textarea value={lines(field.strategy.keywords)} onChange={(event) => updateStrategy(field, "keywords", event.target.value.split("\n"))} rows={2} placeholder={"Esempio: Codice fiscale\nC.F."} />
                 </label>
-                <label>Pattern di estrazione
-                  <textarea value={String(field.strategy.pattern ?? "")} onChange={(event) => updateStrategy(field, "pattern", event.target.value)} rows={2} placeholder="Usa un gruppo nominato (?P&lt;value&gt;...)." />
+                <label>Pattern di estrazione (opzionale)
+                  <textarea value={String(field.strategy.pattern ?? "")} onChange={(event) => updateStrategy(field, "pattern", event.target.value)} rows={2} placeholder="Vuoto: estrae il testo dopo le etichette indicate sopra. Per regole avanzate usa (?P&lt;value&gt;...)." />
                 </label>
                 <label>Ruoli ammessi, uno per riga
-                  <textarea value={lines(field.strategy.allowed_roles)} onChange={(event) => updateStrategy(field, "allowed_roles", event.target.value.split("\n").map((item) => item.trim()).filter(Boolean))} rows={2} />
+                  <textarea value={lines(field.strategy.allowed_roles)} onChange={(event) => updateStrategy(field, "allowed_roles", event.target.value.split("\n"))} rows={2} />
                 </label>
                 <label>Ruolo candidato predefinito
                   <input value={String(field.strategy.candidate_role ?? "")} onChange={(event) => updateStrategy(field, "candidate_role", event.target.value.trim())} placeholder="SCONOSCIUTO" />
@@ -99,10 +99,10 @@ export function SettingsDialog({ fields, saving, error, onClose, onSave }: Props
                   <input value={String(field.validator.value_pattern ?? "")} onChange={(event) => updateValidator(field, "value_pattern", event.target.value)} placeholder="Lascia vuoto per usare il controllo standard." />
                 </label>
                 <label>Esempi positivi, uno per riga
-                  <textarea value={lines(field.positive_examples)} onChange={(event) => updateField(field.id, "positive_examples", event.target.value.split("\n").map((item) => item.trim()).filter(Boolean))} rows={2} />
+                  <textarea value={lines(field.positive_examples)} onChange={(event) => updateField(field.id, "positive_examples", event.target.value.split("\n"))} rows={2} />
                 </label>
                 <label>Esempi da escludere, uno per riga
-                  <textarea value={lines(field.negative_examples)} onChange={(event) => updateField(field.id, "negative_examples", event.target.value.split("\n").map((item) => item.trim()).filter(Boolean))} rows={2} />
+                  <textarea value={lines(field.negative_examples)} onChange={(event) => updateField(field.id, "negative_examples", event.target.value.split("\n"))} rows={2} />
                 </label>
                 <button type="button" className="settings-delete-field" onClick={() => setDraft((current) => current.filter((item) => item.id !== field.id))}>
                   <Trash2 size={14} /> Rimuovi campo
@@ -120,11 +120,11 @@ export function SettingsDialog({ fields, saving, error, onClose, onSave }: Props
               </button>
             </div>
           </div>
-          {error && <div className="settings-error">{error}</div>}
-        </div>
+          {error && <div className="settings-error" role="alert">{error}</div>}
+        </fieldset>
         <div className="settings-footer">
           <button type="button" className="settings-cancel" onClick={onClose} disabled={saving}>Annulla</button>
-          <button type="button" className="primary" onClick={() => onSave(draft)} disabled={saving || !draft.length}>
+          <button type="button" className="primary" onClick={() => onSave(draft)} disabled={saving || !draft.length || draft.some((field) => !field.label.trim())}>
             <Save size={15} /> {saving ? "Salvataggio…" : "Salva modifiche"}
           </button>
         </div>

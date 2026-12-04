@@ -19,6 +19,7 @@ export type Result = {
 };
 export type Page = {
   page_number: number;
+  text: string;
   render_url: string | null;
 };
 export type Document = {
@@ -160,8 +161,13 @@ export type RunAnalytics = {
 
 const json = async <T>(path: string, init?: RequestInit): Promise<T> => {
   const response = await fetch(path, init);
-  if (!response.ok)
-    throw new Error((await response.json().catch(() => ({ detail: response.statusText }))).detail);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({ detail: response.statusText }));
+    const detail = body.detail;
+    throw new Error(Array.isArray(detail)
+      ? detail.map((item: { msg?: string }) => item.msg || "Configurazione non valida").join("; ")
+      : typeof detail === "string" ? detail : response.statusText);
+  }
   return response.json();
 };
 export const api = {

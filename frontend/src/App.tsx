@@ -4,6 +4,8 @@ import {
   ChevronRight,
   ArrowRightLeft,
   FileSearch,
+  Download,
+  FlaskConical,
   RotateCcw,
   ScanText,
   Settings,
@@ -46,6 +48,7 @@ export default function App() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [documentsOpen, setDocumentsOpen] = useState(false),
+    [laboratoryMode, setLaboratoryMode] = useState(false),
     [viewerTab, setViewerTab] = useState<ViewerTab>("original"),
     [localRunStartedAt, setLocalRunStartedAt] = useState<number>(),
     [interruptRequested, setInterruptRequested] = useState(false),
@@ -88,6 +91,7 @@ export default function App() {
         const documentChanged = displayedDocumentRef.current !== target;
         displayedDocumentRef.current = target;
         setDetail(next);
+        if (next.pipeline_mode === "OCR_ONLY") setLaboratoryMode(true);
         setMemory(nextMemory);
         setPageNumber((p) =>
           documentChanged ? next.pages[0]?.page_number : (p ?? next.pages[0]?.page_number),
@@ -152,7 +156,7 @@ export default function App() {
   }, [runStartedAt, completedAt, isProcessing]);
   useEffect(() => {
     api.fields()
-      .then((items) => setFields(items.filter((field) => field.enabled && field.key !== "sintesi")))
+      .then((items) => setFields(items.filter((field) => field.enabled)))
       .catch((reason) => setError(String(reason)));
   }, []);
   useEffect(() => {
@@ -293,13 +297,25 @@ export default function App() {
     setLocalRunStartedAt(Date.now());
     setViewerTab("original");
     try {
-      await api.process(detail.id, "AUTO");
+      await api.process(detail.id, laboratoryMode ? "OCR_ONLY" : "AUTO");
       await refresh(detail.id);
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
     }
+  };
+  const downloadFullText = () => {
+    if (!detail) return;
+    const text = detail.pages
+      .map((page) => `--- Pagina ${page.page_number} ---\n${page.text || ""}`)
+      .join("\n\n");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+    const link = window.document.createElement("a");
+    link.href = url;
+    link.download = `${detail.filename.replace(/\.pdf$/i, "")}-testo-estratto.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
   const interrupt = async () => {
     if (!detail || !isProcessing || interruptRequested) return;
@@ -406,6 +422,16 @@ export default function App() {
           <strong>Mnemos</strong>
           <button
             type="button"
+            className={`laboratory-trigger${laboratoryMode ? " active" : ""}`}
+            onClick={() => setLaboratoryMode((active) => !active)}
+            title="Passa all’estrazione completa del testo"
+            aria-pressed={laboratoryMode}
+          >
+            <FlaskConical size={15} />
+            <span>Laboratorio</span>
+          </button>
+          <button
+            type="button"
             className="settings-trigger"
             onClick={() => void openSettings()}
             disabled={isProcessing || batchIsProcessing}
@@ -500,9 +526,14 @@ export default function App() {
               className="primary analyze-button"
               onClick={process}
               disabled={busy}
-              aria-label="Analizza documento"
+              aria-label={laboratoryMode ? "Estrai tutto il testo" : "Analizza documento"}
             >
-              {detail.status === "COMPLETED" || detail.status === "FAILED" || detail.status === "CANCELLED" ? (
+              {laboratoryMode ? (
+                <>
+                  <ScanText size={17} />
+                  <span className="analyze-label">Estrai tutto</span>
+                </>
+              ) : detail.status === "COMPLETED" || detail.status === "FAILED" || detail.status === "CANCELLED" ? (
                 <>
                   <RotateCcw size={16} />
                   <span className="analyze-label">Riprova</span>
@@ -536,8 +567,36 @@ export default function App() {
             <p>Carica un PDF per ricostruirne struttura, campi e provenienza.</p>
           </section>
         ) : (
-          <div className="workspace-three">
-            <section className="fields-column" aria-label="Campi estratti">
+          <div className={`workspace-three${laboratoryMode ? " laboratory-workspace" : ""}`}>
+            <section className="fields-column" aria-label={laboratoryMode ? "Testo completo estratto" : "Campi estratti"}>
+              {laboratoryMode ? (
+                <>
+                  <div className="column-heading laboratory-heading">
+                    <div>
+                      <FlaskConical />
+                      <h2>Testo completo</h2>
+                    </div>
+                    <button type="button" className="text-download-button" onClick={downloadFullText} disabled={!detail.pages.length}>
+                      <Download size={14} />
+                      Esporta
+                    </button>
+                  </div>
+                  <div className="fields-scroll full-text-scroll">
+                    {detail.pages.length ? detail.pages.map((page) => (
+                      <article className="full-text-page" key={page.page_number}>
+                        <h3>Pagina {page.page_number}</h3>
+                        <pre>{page.text || (isProcessing ? "Estrazione in corso…" : "Nessun testo estratto.")}</pre>
+                      </article>
+                    )) : (
+                      <div className="column-empty analysis-prompt">
+                        <ScanText size={24} />
+                        <strong>Pronto per l’estrazione completa</strong>
+                        <span>Trascrive il manoscritto tedesco nella lingua originale, senza tradurlo né cercare campi specifici.</span>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : <>
               <div className="column-heading">
                 <div>
                   <ScanText />
@@ -563,22 +622,7 @@ export default function App() {
                     >
                       <div>
                         <small>{field.label}</small>
-                        {field.key === "sintesi" ? (
-                          <textarea
-                            key={`${result.field_key}:${result.value ?? ""}`}
-                            className="result-value-input summary-value"
-                            maxLength={100}
-                            defaultValue={result.value || ""}
-                            placeholder="In attesa dell’analisi"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              chooseResult(result);
-                            }}
-                            onFocus={() => chooseResult(result)}
-                            onBlur={(event) => saveResult(result, event.currentTarget.value)}
-                          />
-                        ) : (
-                          <input
+                        <input
                             key={`${result.field_key}:${result.value ?? ""}`}
                             className="result-value-input"
                             defaultValue={result.value || ""}
@@ -592,8 +636,7 @@ export default function App() {
                             onKeyDown={(event) => {
                               if (event.key === "Enter") event.currentTarget.blur();
                             }}
-                          />
-                        )}
+                        />
                         {(() => {
                           const count = candidatesByField.get(field.key)?.length ?? 0;
                           return (
@@ -653,6 +696,7 @@ export default function App() {
                 </div>
                 ) : null}
               </div>
+              </>}
             </section>
 
             <section className="center-column" aria-label="Visualizzatore PDF">
@@ -701,7 +745,7 @@ export default function App() {
               </div>
             </section>
 
-            <PipelineLog detail={detail} memory={memory} showAnalysisPrompt={showAnalysisPrompt} />
+            {!laboratoryMode && <PipelineLog detail={detail} memory={memory} showAnalysisPrompt={showAnalysisPrompt} />}
           </div>
         )}
       </main>

@@ -196,9 +196,19 @@ class DeterministicMicroMemoryEngine:
             return "TECNICO"
         if any(token in lowered for token in ("pagamento", "versamento", "bollettino")):
             return "PAGAMENTO"
-        if field_key == "sintesi":
-            return "SINTESI_FASCICOLO"
         return "SCONOSCIUTO"
+
+    @staticmethod
+    def extraction_pattern(field: FieldDefinition) -> str | None:
+        strategy = field.strategy or {}
+        if strategy.get("pattern"):
+            return strategy["pattern"]
+        keywords = [word.strip() for word in strategy.get("keywords", []) if word.strip()]
+        if not keywords:
+            return None
+        labels = "|".join(re.escape(word) for word in sorted(keywords, key=len, reverse=True))
+        # Literal labels followed by a delimiter or whitespace and an OCR value.
+        return rf"(?<!\w)(?:{labels})(?:\s*[:=\-]\s*|\s+)(?P<value>[^\r\n;|]+)"
 
     @staticmethod
     def _has_signal(text: str, field: FieldDefinition) -> bool:
@@ -214,7 +224,7 @@ class DeterministicMicroMemoryEngine:
         candidates: list[dict[str, Any]] = []
         signalled: set[str] = set()
         for field in fields:
-            pattern = (field.strategy or {}).get("pattern")
+            pattern = self.extraction_pattern(field)
             if self._has_signal(page.text, field):
                 signalled.add(field.key)
             if not pattern:
@@ -222,6 +232,8 @@ class DeterministicMicroMemoryEngine:
             try:
                 compiled = re.compile(pattern, re.IGNORECASE)
             except re.error:
+                continue
+            if "value" not in compiled.groupindex:
                 continue
             for index, line in enumerate(lines):
                 surrounding = lines[max(0, index - 3) : min(len(lines), index + 4)]
